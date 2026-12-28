@@ -37,6 +37,8 @@ class MainActivity : Activity() {
     private lateinit var micButton: Button
     private lateinit var memoryActions: LinearLayout
     private lateinit var voiceMode: CheckBox
+    private lateinit var voiceSettings: Button
+    private var speechMode=SpeechMode.OFFLINE_TAMIL
     private var recording=false
     private var choosingDocument=false
     private var pendingExportPassword:CharArray?=null
@@ -107,7 +109,7 @@ class MainActivity : Activity() {
         root.addGap(8)
         val tabRow=row()
         listOf("பேச்சு","வளர்ச்சி","கனவு","நினைவு","இப்போது").forEachIndexed {i,t ->
-            val b=button(t){selected=i;render();if(i==4)refresh(true)}; tabs.add(b);tabRow.addWeighted(b)
+            val b=button(t){selected=i;render();if(i==4)refresh(true)}; b.textSize=11f;b.setPadding(dp(2),0,dp(2),0);tabs.add(b);tabRow.addWeighted(b)
         }
         root.addView(tabRow)
         root.addGap(8)
@@ -123,6 +125,8 @@ class MainActivity : Activity() {
             isChecked=false
         }
         composer.addView(voiceMode)
+        voiceSettings=button("Voice settings · ${speechMode.display}"){chooseSpeechMode()}.apply{textSize=12f}
+        composer.addView(voiceSettings)
         val actions=row()
         micButton=button("குரல்"){if(recording)voice.stopListening() else listen()}
         actions.addWeighted(micButton)
@@ -239,12 +243,35 @@ class MainActivity : Activity() {
         memoryActions.visibility=if(selected==3)View.VISIBLE else View.GONE
         sendButton.isEnabled=!busy&&!recording
         micButton.isEnabled=!busy
+        voiceSettings.isEnabled=!busy&&!recording
         speakButton.isEnabled=age>=1&&lastReply.isNotBlank()
         if(selected==0)scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
         if(selected==4)scroll.post{scroll.scrollTo(0,previousScroll)}
     }
+    private fun chooseSpeechMode(){
+        if(recording||busy)return
+        val modes=SpeechMode.values()
+        val labels=modes.map{it.display+(if(it.needsConsent)" (online may be used)" else "")}.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Voice recognition")
+            .setSingleChoiceItems(labels,speechMode.ordinal){dialog,which->
+                dialog.dismiss()
+                val mode=modes[which]
+                if(mode.needsConsent){
+                    AlertDialog.Builder(this).setTitle("Use system speech recognition?")
+                        .setMessage("உங்கள் குரலை Android speech service (Google/Samsung or installed provider) இணைய சேவையகத்துக்கு அனுப்பக்கூடும். ZERO தானாக இணையத்திற்கு மாறாது. இது இந்த app session-க்கு மட்டும். Raw audio ZERO-வில் சேமிக்கப்படாது; transcript உள்ளூர் நினைவில் சேமிக்கப்படும்.")
+                        .setNegativeButton("Cancel",null).setPositiveButton("Allow for this session"){_,_->setSpeechMode(mode)}.show()
+                }else setSpeechMode(mode)
+            }.setNeutralButton("Download offline model"){_,_->
+                voice.requestOfflineModel(if(speechMode.language=="ta-IN")SpeechMode.OFFLINE_TAMIL else SpeechMode.OFFLINE_ENGLISH)
+            }.setNegativeButton("Cancel",null).show()
+    }
+    private fun setSpeechMode(mode:SpeechMode){
+        speechMode=mode
+        voiceSettings.text="Voice settings · ${mode.display}"
+        status.text=if(mode.offline)"Offline speech selected. Tap mic." else "System speech allowed for this session. Tap mic."
+    }
     private fun startVoice(){
-        voice.listen({text ->
+        voice.listen(speechMode,{text ->
             input.setText(text);input.setSelection(text.length)
             if(voiceMode.isChecked)send(autoSpeak=true)
         },{partial -> if(!voiceMode.isChecked){input.setText(partial);input.setSelection(partial.length)}})

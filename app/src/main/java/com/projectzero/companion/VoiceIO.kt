@@ -10,7 +10,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import java.util.Locale
 
-/** No fallback to online recognition; system language availability varies by device. */
+/** Default strictly on-device; system recognition only when explicitly selected. */
 class VoiceIO(private val context: Context, private val status: (String) -> Unit, private val listeningState: (Boolean) -> Unit = {}) {
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
@@ -30,31 +30,32 @@ class VoiceIO(private val context: Context, private val status: (String) -> Unit
             }
         }
     }
-    fun listen(onText: (String) -> Unit, onPartial: (String) -> Unit = {}) {
-        if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-            status("On-device recognizer unavailable. Use text or install a local Tamil speech model.")
+    fun listen(mode:SpeechMode, onText: (String) -> Unit, onPartial: (String) -> Unit = {}) {
+        if (mode.offline && (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context))) {
+            status("On-device recognition unavailable. Choose Voice settings or keyboard mic.")
             return
         }
+        if(!mode.offline && !SpeechRecognizer.isRecognitionAvailable(context)){status("System speech service unavailable. Use keyboard mic.");return}
         try {
             listeningState(true)
             tts?.stop()
             val token = ++generation
             recognizer?.destroy()
-            val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            val r = if(mode.offline) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else SpeechRecognizer.createSpeechRecognizer(context)
             recognizer = r
             r.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { if(token == generation) status("Listening offline…") }
+                override fun onReadyForSpeech(params: Bundle?) { if(token == generation) status(if(mode.offline)"Listening offline…" else "Listening via system speech service…") }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { if(token == generation) status("Processing…") }
-                override fun onError(error: Int) { if(token == generation) { listeningState(false); status("Tamil recognition unavailable/error $error. Use text; no cloud fallback.") } }
+                override fun onError(error: Int) { if(token == generation) { listeningState(false); status(SpeechStatus.error(error,mode)) } }
                 override fun onResults(results: Bundle?) {
                     if(token != generation) return
                     listeningState(false)
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                     if (text.isNullOrBlank()) status("No speech recognized.") else {
-                        status("Tamil transcript ready."); onText(text)
+                        status("Transcript ready."); onText(text)
                     }
                 }
                 override fun onPartialResults(partialResults: Bundle?) { if(token==generation) partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(onPartial) }
@@ -62,12 +63,29 @@ class VoiceIO(private val context: Context, private val status: (String) -> Unit
             })
             r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ta-IN")
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE,mode.language)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,mode.offline)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)
             })
-        } catch(e: Exception) { listeningState(false); status("Offline voice could not start; use text.") }
+        } catch(e: Exception) { listeningState(false); status("Voice could not start. Try voice settings or keyboard mic.") }
+    }
+    fun requestOfflineModel(mode:SpeechMode) {
+        if(Build.VERSION.SDK_INT<33 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)){
+            status("Offline model download is unavailable on this device.");return
+        }
+        try{
+            ++generation
+            recognizer?.destroy()
+            val r=SpeechRecognizer.createOnDeviceSpeechRecognizer(context);recognizer=r
+            val request=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply{
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE,mode.language)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
+            }
+            r.triggerModelDownload(request)
+            status("Model download requested. Availability depends on installed speech service; retry later.")
+        }catch(_:Exception){status("Offline model download failed; choose system voice or keyboard mic.")}
     }
     fun stopListening() { try { recognizer?.stopListening();status("Processing speech…") } catch(_:Exception){ cancelListening() } }
     fun cancelListening() { generation++;recognizer?.cancel();listeningState(false);status("Voice input stopped.") }

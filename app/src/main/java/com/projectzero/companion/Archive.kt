@@ -97,6 +97,44 @@ class Archive(context: Context) : SQLiteOpenHelper(context.applicationContext, "
         } finally { db.endTransaction() }
         return answer
     }
+    /** Export full event history (bounded); missing/decryption failure never erases existing data. */
+    fun exportAll(): List<Event> =
+        readableDatabase.query("events",null,null,null,null,null,"ts ASC, rowid ASC",
+            (MemoryTransfer.MAX_EVENTS+1).toString()).use { c ->
+            buildList {
+                while(c.moveToNext()) {
+                    val e=Event(c.getString(0),c.getInt(1),Role.valueOf(c.getString(2)),
+                        Kind.valueOf(c.getString(3)),"",c.getLong(5))
+                    add(e.copy(text=Vault.open(c.getString(4),eventKey(e))))
+                    require(size<=MemoryTransfer.MAX_EVENTS) {"Archive too large for one backup"}
+                }
+            }
+        }
+    /** Merge atomically. Idempotent repeats are skipped; collisions are rejected without overwriting. */
+    fun merge(batch:MemoryBatch): Pair<Int,Int> {
+        val db=writableDatabase
+        val allowedAge=maxOf(Development.ageAt(Instant.now()),lastGrowthAge())
+        var added=0;var duplicates=0
+        db.beginTransaction()
+        try {
+            for(e in batch.events) {
+                // A patch may not modify the local simulation clock or add future-age events.
+                if(batch.patch) require(e.age<=allowedAge) {"Patch contains future-age data"}
+                val existing=db.query("events",null,"id=?",arrayOf(e.id),null,null,null,"1").use {c ->
+                    if(!c.moveToFirst())null else {
+                        val row=Event(c.getString(0),c.getInt(1),Role.valueOf(c.getString(2)),Kind.valueOf(c.getString(3)),"",c.getLong(5))
+                        row.copy(text=Vault.open(c.getString(4),eventKey(row)))
+                    }
+                }
+                if(existing!=null) {
+                    require(existing==e) {"Conflicting event ID: no records changed"}
+                    duplicates++
+                } else {append(db,e);added++}
+            }
+            db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
+        return added to duplicates
+    }
     fun recent(limit: Int = 100, kind: Kind? = null): List<Event> {
         val selection = if (kind == null) null else "kind=?"
         val args = kind?.let { arrayOf(it.name) }

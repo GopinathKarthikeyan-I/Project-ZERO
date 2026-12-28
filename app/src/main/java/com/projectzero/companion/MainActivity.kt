@@ -2,6 +2,10 @@ package com.projectzero.companion
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.text.InputType
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -26,6 +30,12 @@ class MainActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var sendButton: Button
     private lateinit var speakButton: Button
+    private lateinit var micButton: Button
+    private lateinit var memoryActions: LinearLayout
+    private lateinit var voiceMode: CheckBox
+    private var recording=false
+    private var choosingDocument=false
+    private var pendingExportPassword:CharArray?=null
     private val tabs=mutableListOf<Button>()
     private val executor=Executors.newSingleThreadExecutor()
     private var age=-1
@@ -55,7 +65,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         archive=Archive(this)
         createUi()
-        voice=VoiceIO(this){ message -> runOnUiThread { if(!dead) status.text=message } }
+        voice=VoiceIO(this,{ message -> runOnUiThread { if(!dead) status.text=message } },
+            { active -> runOnUiThread { if(!dead){recording=active;micButton.text=if(active)"நிறுத்து" else "குரல்";sendButton.isEnabled=!busy&&!active} } })
         GrowthWorker.schedule(this)
         refresh()
     }
@@ -90,12 +101,23 @@ class MainActivity : Activity() {
         composer=stack()
         input=EditText(this).apply{hint="ZEROவிடம் பேசுங்கள்";textSize=17f;minLines=1;maxLines=4;setTextColor(ink);setHintTextColor(Color.DKGRAY)}
         composer.addView(input)
+        voiceMode=CheckBox(this).apply {
+            text="குரல் உரையாடல் (தானாக அனுப்பு / பதில் கேள்)"
+            setTextColor(ink)
+            isChecked=false
+        }
+        composer.addView(voiceMode)
         val actions=row()
-        actions.addWeighted(button("குரல்"){listen()})
+        micButton=button("குரல்"){if(recording)voice.stopListening() else listen()}
+        actions.addWeighted(micButton)
         sendButton=button("அனுப்பு"){send()};actions.addWeighted(sendButton)
         speakButton=button("கேள்"){voice.speak(lastReply)};actions.addWeighted(speakButton)
         composer.addView(actions)
         root.addView(composer)
+        memoryActions=row()
+        memoryActions.addWeighted(button("நினைவு புதுப்பிப்பு"){chooseImport()})
+        memoryActions.addWeighted(button("Backup"){chooseExport()})
+        root.addView(memoryActions)
         status=label("Offline demo · not an AI model",12f,green)
         root.addView(status)
         setContentView(root)
@@ -111,7 +133,7 @@ class MainActivity : Activity() {
             } catch(_:Exception){runOnUiThread{if(!dead){busy=false;status.text="Archive unavailable. Existing records not reset.";render()}}}
         }
     }
-    override fun onResume(){super.onResume();if(::archive.isInitialized)refresh()}
+    override fun onResume(){super.onResume();if(::archive.isInitialized&&!choosingDocument)refresh()}
     private fun render(){
         ageView.text=Development.stage(age)+(if(age>=0) "\nஉருவக வயது: $age வருடம்" else "")
         tabs.forEachIndexed{i,b->b.background=bg(if(i==selected) green else Color.rgb(104,124,115),12)}
@@ -130,34 +152,147 @@ class MainActivity : Activity() {
             list.addView(card);list.addGap(6)
         }
         composer.visibility=if(selected==0)View.VISIBLE else View.GONE
-        sendButton.isEnabled=!busy
+        memoryActions.visibility=if(selected==3)View.VISIBLE else View.GONE
+        sendButton.isEnabled=!busy&&!recording
+        micButton.isEnabled=!busy
         speakButton.isEnabled=age>=1&&lastReply.isNotBlank()
         if(selected==0)scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
     }
+    private fun startVoice(){
+        voice.listen({text ->
+            input.setText(text);input.setSelection(text.length)
+            if(voiceMode.isChecked)send(autoSpeak=true)
+        },{partial -> if(!voiceMode.isChecked){input.setText(partial);input.setSelection(partial.length)}})
+    }
     private fun listen(){
-        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
-            voice.listen{input.setText(it);input.setSelection(it.length)}
+        if(busy)return
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)startVoice()
         else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),10)
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==10 && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED)
-            voice.listen{input.setText(it);input.setSelection(it.length)}
+            startVoice()
         else if(requestCode==10)status.text="Microphone denied. Text remains available."
     }
-    private fun send(){
+    private fun send(autoSpeak:Boolean=voiceMode.isChecked){
         val msg=input.text.toString().trim().take(4000)
-        if(msg.isBlank()||busy||dead)return
+        if(msg.isBlank()||busy||dead||recording)return
         busy=true;sendButton.isEnabled=false
         executor.execute{
             try{
                 val a=archive.reconcile();val reply=archive.talk(a,msg,engine);val e=archive.recent(400)
-                runOnUiThread{if(!dead){age=a;lastReply=reply;events=e;busy=false;if(input.text.toString().trim()==msg)input.setText("");render()}}
+                runOnUiThread{if(!dead){age=a;lastReply=reply;events=e;busy=false;if(input.text.toString().trim()==msg)input.setText("");render();if(autoSpeak&&age>=1)voice.speak(reply)}}
             }catch(_:Exception){runOnUiThread{if(!dead){busy=false;status.text="Could not save the turn. Please retry.";render()}}}
         }
     }
+    private fun chooseImport(){
+        if(busy)return
+        choosingDocument=true
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
+            addCategory(Intent.CATEGORY_OPENABLE);type="*/*"
+        },21)
+    }
+    private fun passwordDialog(title:String, action:(CharArray)->Unit){
+        val field=EditText(this).apply{
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            hint="8+ character passphrase";setSingleLine(true)
+        }
+        AlertDialog.Builder(this).setTitle(title)
+            .setMessage("Use a strong passphrase. It is not stored; keep it safely for recovery.")
+            .setView(field).setNegativeButton("Cancel",null)
+            .setPositiveButton("Continue"){_,_->
+                val pass=field.text.toString().toCharArray();field.text.clear()
+                if(pass.size<8){pass.fill('\u0000');status.text="Password must contain at least 8 characters."}
+                else action(pass)
+            }.show()
+    }
+    private fun chooseExport(){
+        if(busy)return
+        passwordDialog("Encrypted memory backup"){pass->
+            pendingExportPassword?.fill('\u0000');pendingExportPassword=pass
+            choosingDocument=true
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE);type="application/octet-stream"
+                putExtra(Intent.EXTRA_TITLE,"Project-ZERO-memory.zero")
+            },22)
+        }
+    }
+    @Deprecated("Legacy Activity result supported on Android API 28+")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        choosingDocument=false
+        val uri=data?.data
+        if(resultCode!=RESULT_OK||uri==null){
+            if(requestCode==22){pendingExportPassword?.fill('\u0000');pendingExportPassword=null};return
+        }
+        when(requestCode){
+            21->readImport(uri)
+            22->{val pass=pendingExportPassword ?:return;pendingExportPassword=null;exportMemory(uri,pass)}
+        }
+    }
+    private fun readImport(uri:Uri){
+        if(busy){status.text="Archive is busy. Please select the file once more.";return}
+        busy=true;status.text="Reading local memory update…";render()
+        executor.execute{
+            try{
+                val bytes=contentResolver.openInputStream(uri)?.use{MemoryTransfer.readLimited(it)}?:error("Cannot read file")
+                runOnUiThread{if(!dead){
+                    busy=false;render()
+                    if(PortableVault.encrypted(bytes))passwordDialog("Unlock memory backup"){pass->decodeImport(bytes,pass)}
+                    else decodeImport(bytes,null)
+                }}
+            }catch(_:Exception){runOnUiThread{if(!dead){busy=false;status.text="Could not read memory update.";render()}}}
+        }
+    }
+    private fun decodeImport(bytes:ByteArray,pass:CharArray?){
+        if(busy){pass?.fill('\u0000');return}
+        busy=true;render()
+        executor.execute{
+            try{
+                val data=if(pass!=null)PortableVault.open(bytes,pass) else bytes
+                val batch=MemoryTransfer.parse(data,pass!=null)
+                runOnUiThread{if(!dead){
+                    busy=false;render()
+                    AlertDialog.Builder(this).setTitle("Apply ${batch.events.size} memory records?")
+                        .setMessage("New events are added. Identical IDs are skipped; conflicts are rejected without changing the archive. Fictional records only. No APK reinstall.")
+                        .setNegativeButton("Cancel",null)
+                        .setPositiveButton("Apply"){_,_->applyMemory(batch)}.show()
+                }}
+            }catch(_:Exception){runOnUiThread{if(!dead){busy=false;status.text="Invalid update or incorrect backup password. No changes made.";render()}}}
+            finally{pass?.fill('\u0000')}
+        }
+    }
+    private fun applyMemory(batch:MemoryBatch){
+        if(busy)return
+        busy=true;render()
+        executor.execute{
+            try{
+                val (added,duplicates)=archive.merge(batch)
+                val a=archive.reconcile();val e=archive.recent(400)
+                runOnUiThread{if(!dead){age=a;events=e;busy=false;status.text="Memory updated: $added added, $duplicates already present.";render()}}
+            }catch(_:Exception){runOnUiThread{if(!dead){busy=false;status.text="Update rejected: conflict, future age or unreadable archive. No overwrite.";render()}}}
+        }
+    }
+    private fun exportMemory(uri:Uri,pass:CharArray){
+        if(busy){pass.fill('\u0000');status.text="Archive is busy. Please retry backup.";return}
+        busy=true;render()
+        executor.execute{
+            try{
+                val data=PortableVault.seal(MemoryTransfer.backup(archive.exportAll()),pass)
+                contentResolver.openOutputStream(uri,"w")?.use{it.write(data)}?:error("Cannot save file")
+                runOnUiThread{if(!dead){busy=false;status.text="Encrypted backup saved. Keep your passphrase separately.";render()}}
+            }catch(_:Exception){runOnUiThread{if(!dead){busy=false;status.text="Backup failed; existing archive unchanged.";render()}}}
+            finally{pass.fill('\u0000')}
+        }
+    }
+    override fun onPause(){
+        if(::voice.isInitialized){if(recording)voice.cancelListening();voice.stopSpeaking()}
+        super.onPause()
+    }
     override fun onDestroy(){
         dead=true
+        pendingExportPassword?.fill('\u0000');pendingExportPassword=null
         if(::voice.isInitialized)voice.close()
         if(::archive.isInitialized){executor.execute{archive.close()};executor.shutdown()}
         super.onDestroy()

@@ -15,6 +15,7 @@ mkdir -p "$OUT/classes" "$OUT/dex"
 # Classpath includes compiler dependencies from the Gradle distribution.
 java -cp "$LIB/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -jvm-target 1.8 \
   -classpath "$SDK:$STDLIB" -d "$OUT/classes" $(find app/src/main/java -name '*.kt')
+rm -f "$OUT/zero-classes.jar"
 (cd "$OUT/classes" && zip -qr "$OUT/zero-classes.jar" .)
 "$TOOLS/d8" --release --min-api 28 --lib "$SDK" --output "$OUT/dex" "$OUT/zero-classes.jar" "$STDLIB"
 "$TOOLS/aapt2" compile --dir app/src/main/res -o "$OUT/res.zip"

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "fictional": true,
+  "mode": "patch",
+  "events": [
+    {
+      "id": "remote-example-001",
+      "age": -1,
+      "role": "GOD",
+      "kind": "DREAM",
+      "text": "இது வடிவமைப்பைச் சோதிக்கும் கற்பனைப் பதிவு மட்டுமே.",
+      "timestamp": 1798492800000,
+      "source": "synthetic schema example"
+    }
+  ]
+}

@@ -38,7 +38,7 @@ object Development {
 }
 
 enum class Role { VOICE, ZERO, GOD }
-enum class Kind { ORIGIN, GROWTH, DREAM, MESSAGE, RESPONSE, CORRECTION }
+enum class Kind { ORIGIN, GROWTH, DREAM, MESSAGE, RESPONSE, CORRECTION, PORTRAIT }
 data class Event(val id: String, val age: Int, val role: Role, val kind: Kind,
                  val text: String, val timestamp: Long = System.currentTimeMillis())
 data class Turn(val age: Int, val message: String, val recent: List<Event>)

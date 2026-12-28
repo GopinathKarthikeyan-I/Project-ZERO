@@ -84,7 +84,9 @@ object MemoryTransfer {
             val kind=Kind.valueOf(e.getString("kind"))
             require(when(kind){Kind.MESSAGE->role==Role.VOICE;Kind.RESPONSE->role==Role.ZERO;else->role==Role.GOD}) {"Invalid event role"}
             val t=e.getLong("timestamp");require(t in 0L..4102444800000L) {"Invalid timestamp"}
-            val text=e.getString("text");require(text.isNotBlank() && text.length<= (if(patch)19_000 else 20_000))
+            val text=e.getString("text")
+            require(text.isNotBlank() && text.length<= (if(kind==Kind.PORTRAIT)Portrait.MAX_TEXT+300 else if(patch)19_000 else 20_000))
+            if(kind==Kind.PORTRAIT){if(patch)require(!text.contains('\n'));Portrait.bytes(text)}
             val body=if(patch) {
                 val source=e.getString("source");require(source.isNotBlank() && source.length<=200 && !source.contains('\n'))
                 "[உருவகப் பதிவு · $source]\n$text"

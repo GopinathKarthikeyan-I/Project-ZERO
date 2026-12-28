@@ -11,6 +11,10 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -39,7 +43,18 @@ class MainActivity : Activity() {
     private val tabs=mutableListOf<Button>()
     private val executor=Executors.newSingleThreadExecutor()
     private var age=-1
-    private var selected=0
+    private var selected=4
+    private var portraits=emptyList<Event>()
+    private lateinit var inbox:UpdateInbox
+    private var lastCheck=""
+    private val handler=Handler(Looper.getMainLooper())
+    private val tick=object:Runnable{
+        override fun run(){
+            if(!dead&&selected==4&&!busy&&!recording&&!choosingDocument)refresh(true)
+            if(!dead)handler.postDelayed(this,60_000)
+        }
+    }
+    private fun date(ts:Long)=DateTimeFormatter.ofPattern("dd MMM yyyy · HH:mm").withZone(ZoneId.of("Asia/Kolkata")).format(Instant.ofEpochMilli(ts))
     private var events=emptyList<Event>()
     private var lastReply=""
     private var busy=false
@@ -64,11 +79,12 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         archive=Archive(this)
+        inbox=UpdateInbox(this)
         createUi()
         voice=VoiceIO(this,{ message -> runOnUiThread { if(!dead) status.text=message } },
             { active -> runOnUiThread { if(!dead){recording=active;micButton.text=if(active)"நிறுத்து" else "குரல்";sendButton.isEnabled=!busy&&!active} } })
         GrowthWorker.schedule(this)
-        refresh()
+        refresh(true)
     }
     private fun createUi(){
         root=stack().apply { setPadding(dp(16),dp(14),dp(16),dp(12)); setBackgroundColor(Color.rgb(248,250,247)) }
@@ -90,8 +106,8 @@ class MainActivity : Activity() {
         root.addView(hero)
         root.addGap(8)
         val tabRow=row()
-        listOf("பேச்சு","வளர்ச்சி","கனவு","நினைவு").forEachIndexed {i,t ->
-            val b=button(t){selected=i;render()}; tabs.add(b);tabRow.addWeighted(b)
+        listOf("பேச்சு","வளர்ச்சி","கனவு","நினைவு","இப்போது").forEachIndexed {i,t ->
+            val b=button(t){selected=i;render();if(i==4)refresh(true)}; tabs.add(b);tabRow.addWeighted(b)
         }
         root.addView(tabRow)
         root.addGap(8)
@@ -123,18 +139,85 @@ class MainActivity : Activity() {
         setContentView(root)
         render()
     }
-    private fun refresh(){
-        if(busy||dead) return
+    private fun refresh(scan:Boolean=false){
+        if(busy||dead||recording) return
         busy=true
         executor.execute {
             try{
-                val a=archive.reconcile(Instant.now());val e=archive.recent(400)
-                runOnUiThread{if(!dead){age=a;events=e;busy=false;render()}}
+                val a=archive.reconcile(Instant.now())
+                var report=""
+                if(scan&&inbox.folder!=null){
+                    report=try{val r=inbox.scan(archive);"Inbox: ${r.added} புதிய பதிவுகள் · ${r.failed} ஏற்கப்படவில்லை"}
+                    catch(_:Exception){"Inbox அணுக முடியவில்லை; folder மீண்டும் தேர்வு செய்யுங்கள்."}
+                }
+                val e=archive.recent(400)
+                val images=archive.recent(12,Kind.PORTRAIT)
+                runOnUiThread{if(!dead){age=a;events=e;portraits=images;lastCheck=date(System.currentTimeMillis());busy=false;if(report.isNotBlank())status.text=report;render()}}
             } catch(_:Exception){runOnUiThread{if(!dead){busy=false;status.text="Archive unavailable. Existing records not reset.";render()}}}
         }
     }
-    override fun onResume(){super.onResume();if(::archive.isInitialized&&!choosingDocument)refresh()}
+    override fun onResume(){super.onResume();if(::archive.isInitialized&&!choosingDocument)refresh(true);handler.removeCallbacks(tick);handler.postDelayed(tick,60_000)}
+    private fun openInbox(){
+        if(busy)return
+        AlertDialog.Builder(this).setTitle("தனிப்பட்ட update folder")
+            .setMessage("Project ZERO update JSON கோப்புகள் மட்டும் உள்ள தனிப்பட்ட folder-ஐத் தேர்வு செய்யுங்கள். அதில் வரும் செல்லுபடியாகும் கோப்புகள் ஆப்பைத் திறக்கும்போது, இப்போது tab திறந்திருக்கும் போது ஒவ்வொரு நிமிடமும் சேர்க்கப்படும். நம்பகமான folder மட்டும் தேர்வு செய்யுங்கள். இணையத்திலிருந்து ஆப் தானாகக் கோப்புகளைப் பதிவிறக்காது.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Select folder"){_,_->
+                choosingDocument=true
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply{
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                },23)
+            }.show()
+    }
+    private fun dashboard(){
+        val card=stack().apply{background=bg(Color.WHITE);setPadding(dp(12),dp(12),dp(12),dp(12))}
+        card.addView(label("ZERO · இப்போது",21f).apply{setTypeface(null,Typeface.BOLD)})
+        val current=portraits.lastOrNull{it.age==age}
+        val bitmap=current?.let{Portrait.decode(it.text)}
+        if(bitmap!=null){
+            card.addView(ImageView(this).apply{setImageBitmap(bitmap);scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription="Fictional ZERO image"},LinearLayout.LayoutParams(-1,dp(210)))
+            card.addView(label("கற்பனை உருவப்படம் · ${date(current.timestamp)} IST · படத்தில் உள்ள அளவீடுகள் உண்மையானவை அல்ல.",12f,green))
+            card.addView(label(current.text.substringBefore('\n',"Illustration"),11f,green))
+        }else{
+            card.addView(StageDiagram(this,age).apply{contentDescription="Developmental schematic, fictional age $age"},LinearLayout.LayoutParams(-1,dp(205)))
+            card.addView(label("வயதுக்கு ஏற்ற உருவக வரைபடம் · நேரடிப் படம் அல்ல",12f,green))
+        }
+        card.addView(label(Development.milestone(age),16f))
+        card.addGap(6)
+        card.addView(label("கனவு: ${Development.dream(age)}",14f))
+        card.addView(label("கடைசியாக உள்ளூர் சரிபார்ப்பு: ${lastCheck.ifBlank{"…"}} IST",12f,green))
+        val external=events.lastOrNull{it.id.startsWith("remote-")}
+        card.addView(label(if(external==null)"ChatGPT பதிவு இன்னும் import செய்யப்படவில்லை." else "கடைசி இறக்குமதி பதிவு: ${date(external.timestamp)} IST",12f,green))
+        val r=row()
+        r.addWeighted(button("புதுப்பி"){refresh(true)})
+        r.addWeighted(button("கோப்பைச் சேர்"){chooseImport()})
+        card.addView(r)
+        card.addGap(6)
+        card.addView(label(if(inbox.folder==null)"Auto-import folder: தேர்வு செய்யப்படவில்லை" else "Auto-import folder: இணைக்கப்பட்டுள்ளது (உள்ளூர் கோப்புகள் மட்டும்)",13f))
+        card.addView(button(if(inbox.folder==null)"Update folder தேர்வு" else "Update folder மாற்று"){openInbox()})
+        if(inbox.folder!=null)card.addView(button("Folder இணைப்பை நிறுத்து"){
+            val old=inbox.folder
+            inbox.clear()
+            old?.let{try{contentResolver.releasePersistableUriPermission(it,Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}}
+            render()
+        })
+        list.addView(card);list.addGap(10)
+        list.addView(label("சமீபத்திய பதிவுகள்",19f).apply{setTypeface(null,Typeface.BOLD)})
+        for(e in events.filter{it.kind!=Kind.MESSAGE&&it.kind!=Kind.RESPONSE}.takeLast(12).reversed()) {
+            val item=stack().apply{background=bg(Color.WHITE,12);setPadding(dp(12),dp(9),dp(12),dp(9))}
+            item.addView(label("${e.role} · ${e.kind} · ${date(e.timestamp)} IST",11f,green))
+            item.addView(label(e.text,15f));list.addView(item);list.addGap(6)
+        }
+        if(portraits.isNotEmpty()){
+            list.addView(label("உருவப்படப் பதிவுகள்",19f).apply{setTypeface(null,Typeface.BOLD)})
+            for(e in portraits.takeLast(6).reversed()){
+                val b=Portrait.decode(e.text)?:continue
+                list.addView(ImageView(this).apply{setImageBitmap(b);scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription="Fictional archived illustration"},LinearLayout.LayoutParams(-1,dp(180)))
+                list.addView(label("வயது ${e.age} · ${date(e.timestamp)} IST · கற்பனை; அளவீடுகள் அல்ல",12f,green))
+            }
+        }
+    }
     private fun render(){
+        val previousScroll=scroll.scrollY
         ageView.text=Development.stage(age)+(if(age>=0) "\nஉருவக வயது: $age வருடம்" else "")
         tabs.forEachIndexed{i,b->b.background=bg(if(i==selected) green else Color.rgb(104,124,115),12)}
         val shown=when(selected){
@@ -144,10 +227,11 @@ class MainActivity : Activity() {
             else->events
         }
         list.removeAllViews()
-        if(shown.isEmpty())list.addView(label("பதிவுகள் இன்னும் இல்லை.",16f))
-        for(event in shown.takeLast(200)){
+        if(selected==4)dashboard()
+        else if(shown.isEmpty())list.addView(label("பதிவுகள் இன்னும் இல்லை.",16f))
+        for(event in if(selected==4)emptyList() else shown.takeLast(200)){
             val card=stack().apply{ background=bg(if(event.role==Role.VOICE)pale else Color.WHITE,12);setPadding(dp(12),dp(9),dp(12),dp(9)) }
-            card.addView(label("${event.role.name} · ${event.kind.name} · ${if(event.age<0)"Prenatal" else "Age ${event.age}"}",11f,green))
+            card.addView(label("${event.role.name} · ${event.kind.name} · ${if(event.age<0)"Prenatal" else "Age ${event.age}"} · ${date(event.timestamp)} IST",11f,green))
             card.addView(label(event.text,16f))
             list.addView(card);list.addGap(6)
         }
@@ -157,6 +241,7 @@ class MainActivity : Activity() {
         micButton.isEnabled=!busy
         speakButton.isEnabled=age>=1&&lastReply.isNotBlank()
         if(selected==0)scroll.post{scroll.fullScroll(View.FOCUS_DOWN)}
+        if(selected==4)scroll.post{scroll.scrollTo(0,previousScroll)}
     }
     private fun startVoice(){
         voice.listen({text ->
@@ -229,6 +314,12 @@ class MainActivity : Activity() {
         when(requestCode){
             21->readImport(uri)
             22->{val pass=pendingExportPassword ?:return;pendingExportPassword=null;exportMemory(uri,pass)}
+            23->{try{
+                contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val old=inbox.folder;inbox.set(uri)
+                if(old!=null&&old!=uri)try{contentResolver.releasePersistableUriPermission(old,Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}
+                refresh(true)
+            }catch(_:Exception){status.text="Folder permission unavailable; manual import remains available."}}
         }
     }
     private fun readImport(uri:Uri){
@@ -269,8 +360,8 @@ class MainActivity : Activity() {
         executor.execute{
             try{
                 val (added,duplicates)=archive.merge(batch)
-                val a=archive.reconcile();val e=archive.recent(400)
-                runOnUiThread{if(!dead){age=a;events=e;busy=false;status.text="Memory updated: $added added, $duplicates already present.";render()}}
+                val a=archive.reconcile();val e=archive.recent(400);val images=archive.recent(12,Kind.PORTRAIT)
+                runOnUiThread{if(!dead){age=a;events=e;portraits=images;busy=false;status.text="Memory updated: $added added, $duplicates already present.";render()}}
             }catch(_:Exception){runOnUiThread{if(!dead){busy=false;status.text="Update rejected: conflict, future age or unreadable archive. No overwrite.";render()}}}
         }
     }
@@ -287,11 +378,13 @@ class MainActivity : Activity() {
         }
     }
     override fun onPause(){
+        handler.removeCallbacks(tick)
         if(::voice.isInitialized){if(recording)voice.cancelListening();voice.stopSpeaking()}
         super.onPause()
     }
     override fun onDestroy(){
         dead=true
+        handler.removeCallbacks(tick)
         pendingExportPassword?.fill('\u0000');pendingExportPassword=null
         if(::voice.isInitialized)voice.close()
         if(::archive.isInitialized){executor.execute{archive.close()};executor.shutdown()}

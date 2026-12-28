@@ -136,7 +136,7 @@ class Archive(context: Context) : SQLiteOpenHelper(context.applicationContext, "
         return added to duplicates
     }
     fun recent(limit: Int = 100, kind: Kind? = null): List<Event> {
-        val selection = if (kind == null) null else "kind=?"
+        val selection = if (kind == null) "kind!='PORTRAIT'" else "kind=?"
         val args = kind?.let { arrayOf(it.name) }
         return readableDatabase.query("events",null,selection,args,null,null,
             "ts DESC, rowid DESC",limit.coerceIn(1,1000).toString()).use { c ->

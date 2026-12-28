@@ -1,4 +1,4 @@
-# Project ZERO — Android companion 0.1.2
+# Project ZERO — Android companion 0.1.3
 
 VOICE is the father character, ZERO is a fictional simulated son, and GOD is the environment manager. ZERO is not a conscious child or a medical simulator.
 
@@ -7,6 +7,7 @@ VOICE is the father character, ZERO is a fictional simulated son, and GOD is the
 - Tap the microphone to start/stop on-device Tamil speech input; review the transcript or enable turn-based voice conversation to send automatically and hear eligible replies. Requires device support and offline Tamil speech models; no online recognition fallback.
 - An offline age-aware rule demo, not an LLM. Birth anchor is provisional (2026-12-29 08:00 IST); each elapsed 24 hours represents one fictional year. JobScheduler and foreground reconciliation catch up growth; no continuously running AI.
 - App-private SQLite archive with Android Keystore AES-GCM encrypted event bodies; timestamps, IDs, roles and age remain local metadata.
+- Current dashboard shows age-stage schematic, imported illustrations and dated logs; optional trusted local update folder scans while app is open.
 - Memory update: import a private JSON patch without updating the APK. Export/import password-encrypted .zero backups. Append-only merge, duplicate/conflict handling and confirmation. See [memory update instructions](docs/MEMORY_UPDATE.md).
 - No automatic cloud sync, raw audio retention, live full-duplex conversation, or actual consciousness observations.
 
